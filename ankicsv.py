@@ -1,10 +1,13 @@
 import csv
+import tempfile
 from pathlib import Path
 
 import click
+from anki.collection import Collection, ImportCsvRequest
+from anki.import_export_pb2 import CsvMetadata, ImportResponse
 
 
-def validate_lines(lines: list):
+def validate_lines(lines: list) -> int:
     keys = set()
     for line in lines:
         if not isinstance(line, list):
@@ -35,6 +38,67 @@ def validate_lines(lines: list):
                 "it was expected to contain only two values.\n"
                 f"{str(line)}"
             )
+    return len(keys)
+
+
+def _check_delimiter(metadata: CsvMetadata) -> None:
+    if metadata.delimiter != CsvMetadata.COMMA:
+        delimiter_name = CsvMetadata.Delimiter.Name(metadata.delimiter)
+        raise ValueError(
+            f"Anki detected delimiter {delimiter_name!r} instead of 'COMMA'. "
+            "Add a '#separator:Comma' header directive."
+        )
+
+
+def _check_field_columns(metadata: CsvMetadata) -> None:
+    field_columns = list(metadata.global_notetype.field_columns)
+    if field_columns != [1, 2]:
+        raise ValueError(
+            f"Anki mapped field columns as {field_columns}; expected [1, 2]."
+        )
+
+
+def _check_note_counts(log: ImportResponse.Log, expected_count: int) -> None:
+    if log.found_notes != expected_count:
+        raise ValueError(
+            f"Anki found {log.found_notes} notes, expected {expected_count}."
+        )
+    if len(log.new) != expected_count:
+        raise ValueError(
+            f"Anki imported {len(log.new)} new notes, expected {expected_count}."
+        )
+
+
+def _check_import_errors(log: ImportResponse.Log) -> None:
+    checks = (
+        ("duplicate", "duplicate notes"),
+        ("conflicting", "conflicting notes"),
+        ("empty_first_field", "notes with an empty first field"),
+        ("missing_deck", "notes with a missing deck"),
+        ("missing_notetype", "notes with a missing notetype"),
+    )
+    for attr, description in checks:
+        entries = getattr(log, attr)
+        if entries:
+            raise ValueError(f"Anki reported {len(entries)} {description}.")
+
+
+def validate_with_anki(file: Path, expected_count: int) -> None:
+    """Import ``file`` into a temporary Anki collection and verify the result."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        col = Collection(str(Path(tmpdir) / "collection.anki2"))
+        try:
+            metadata = col.get_csv_metadata(path=str(file), delimiter=None)
+            _check_delimiter(metadata)
+            _check_field_columns(metadata)
+
+            response = col.import_csv(
+                ImportCsvRequest(path=str(file), metadata=metadata)
+            )
+            _check_note_counts(response.log, expected_count)
+            _check_import_errors(response.log)
+        finally:
+            col.close()
 
 
 def validate_file(file: Path) -> None:
@@ -47,7 +111,8 @@ def validate_file(file: Path) -> None:
             quoting=csv.QUOTE_ALL,
             skipinitialspace=False,
         )
-        validate_lines(list(reader))
+        expected_count = validate_lines(list(reader))
+    validate_with_anki(file, expected_count)
 
 
 @click.group()

@@ -25,3 +25,25 @@ def test_validate(file, expected_success):
     else:
         with pytest.raises(ValueError):
             validate_file(path)
+
+
+def test_wrong_detected_delimiter(tmp_path):
+    csv_file = tmp_path / "pipe_in_math.csv"
+    csv_file.write_text(
+        r"Propensity score,\(\Pr[T|X]\)" + "\n"
+        r"Conditional,\(\mathbb{E}[Y|X]\)" + "\n"
+    )
+    with pytest.raises(ValueError, match="PIPE"):
+        validate_file(csv_file)
+
+
+def test_separator_header_fixes_delimiter_detection(tmp_path):
+    csv_file = tmp_path / "pipe_in_math_with_header.csv"
+    csv_file.write_text(
+        "#deck:Causal Inference\n"
+        "#separator:Comma\n"
+        "\n"
+        r"Propensity score,\(\Pr[T|X]\)" + "\n"
+        r"Conditional,\(\mathbb{E}[Y|X]\)" + "\n"
+    )
+    validate_file(csv_file)
